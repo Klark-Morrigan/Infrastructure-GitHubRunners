@@ -51,8 +51,9 @@ The role reads three extra-vars supplied by the bash bridge
   bridge, not by this role.
 - `github_token` - the GitHub Personal Access Token the bridge wrote
   into the chmod-600 extra-vars file from the operator's `GH_TOKEN`
-  environment variable. Required scope: `repo` (private repos) or
-  `public_repo` (public repos only). The role asserts the value is
+  environment variable. A classic token needs the `repo` scope, for
+  public and private repositories alike, and its owner needs admin
+  access to the repository. The role asserts the value is
   non-empty before any GitHub round-trip.
 - `github_api_base_url` (default `https://api.github.com`) - the
   REST API base URL. Override for GHE Server or, in molecule

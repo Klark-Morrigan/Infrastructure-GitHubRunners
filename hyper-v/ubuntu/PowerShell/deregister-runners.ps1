@@ -111,7 +111,7 @@ Use-MicrosoftPowerShellSecretStoreProvider
 #    Held in memory only. Used to authenticate GitHub API calls: checking
 #    runner registration status, fetching short-lived removal tokens, and
 #    deleting runners directly in force mode.
-#    Required scope: 'repo' for private repos, 'public_repo' for public.
+#    A classic token needs the 'repo' scope, for public repositories too.
 # ---------------------------------------------------------------------------
 
 if (-not $Token) {

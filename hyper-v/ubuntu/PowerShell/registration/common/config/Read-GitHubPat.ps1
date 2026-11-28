@@ -11,14 +11,15 @@
 #
 #   The PAT is held in memory only for the duration of the script and is
 #   never written to disk, logged, or passed as a command-line argument.
-#   Required scope: 'repo' for private repos, 'public_repo' for public.
+#   A classic token needs the 'repo' scope, for public and private
+#   repositories alike: GitHub's runner endpoints list no narrower one.
 # ---------------------------------------------------------------------------
 
 function Read-GitHubPat {
     [CmdletBinding()]
     param()
 
-    $secPat = Read-Host -Prompt 'GitHub PAT (repo scope for private, public_repo for public)' `
+    $secPat = Read-Host -Prompt 'GitHub PAT (classic token with the repo scope)' `
                         -AsSecureString
     # BSTR conversion is the standard Windows approach for reading a
     # SecureString value. The result is used only in Authorization headers

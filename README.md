@@ -24,6 +24,7 @@ provisioned by
   - [Layout](#layout)
   - [Consuming Common-Ansible](#consuming-common-ansible)
   - [Reading the runner status report](#reading-the-runner-status-report)
+    - [Failed GitHub queries](#failed-github-queries)
     - [Egress verdicts](#egress-verdicts)
   - [Reaching the substrate host file server](#reaching-the-substrate-host-file-server)
 - [CI and linting](#ci-and-linting)
@@ -250,12 +251,11 @@ deploy credentials. Never add passwords to this file.
 
 ## Token requirements
 
-The token is prompted at runtime and never stored. Required scopes:
+The token is prompted at runtime and never stored.
 
-| Repo visibility | Required scope |
-|---|---|
-| Private | `repo` |
-| Public | `public_repo` |
+A classic personal access token needs the `repo` scope, for public and private repositories alike,
+and its owner needs admin access to each repository.
+GitHub documents no narrower scope for its runner endpoints: `public_repo` is not listed for any of them.
 
 The token is used to:
 
@@ -335,8 +335,8 @@ cleanly removes each runner from both GitHub and the VM.
 .\hyper-v\ubuntu\PowerShell\deregister-runners.ps1 -Force
 ```
 
-Required token scopes are the same as for registration (`repo` for private
-repos, `public_repo` for public).
+The token needs the same scope as for registration:
+see [Token requirements](#token-requirements).
 
 ### Unreachable VM behaviour
 
@@ -469,7 +469,7 @@ A DOWN runner is a normal result, so the run still exits 0.
 | Field | Values | Meaning |
 |---|---|---|
 | `service` | `active`, `inactive` | The runner's systemd unit on the VM. |
-| `github` | `online`, `offline`, `absent`, `query-failed-http-N` | GitHub's view of the runner, asked from the controller. `absent`: GitHub does not list it. `query-failed-http-N`: the API call itself failed, such as `401` for a rejected token. A `(busy)` suffix follows while the runner works a job. |
+| `github` | `online`, `offline`, `absent`, or a failed query's reason | GitHub's view of the runner, asked from the controller. `absent`: GitHub does not list it. A query GitHub refused shows its reason and fix instead, as [listed below](#failed-github-queries). A `(busy)` suffix follows while the runner works a job. |
 | `egress` | `ok`, `unreachable` | Whether the VM itself can reach GitHub. Context only: it never changes UP or DOWN. |
 
 `egress` is what tells two DOWN runners apart when both read `service=active, github=offline`.
@@ -480,6 +480,25 @@ Two options narrow or widen a run:
 
 - `--limit <vm-name>` checks one VM.
 - `-v` also prints the probe log behind an egress verdict.
+
+#### Failed GitHub queries
+
+When GitHub refuses the query for a repository, every runner of that repository shows the reason,
+with its fix in parentheses:
+
+```text
+github=token-rejected (the token is expired, revoked or mistyped; paste a valid one)
+```
+
+| Reason | What happened | Fix |
+|---|---|---|
+| `token-rejected` | GitHub answered 401. | Paste a valid token: this one is expired, revoked or mistyped. |
+| `access-denied` | GitHub answered 403, and its own message is quoted. | Most often the token lacks the `repo` scope, or its owner lacks admin access to the repository. See [Token requirements](#token-requirements). |
+| `rate-limited` | GitHub answered 403 or 429 with the token's request budget at zero. | Wait for the budget to reset. |
+| `repository-not-found` | GitHub answered 404, which is also how it hides a repository the token cannot see. | Check the token's access, and the `githubUrl` in the runner config. |
+| `github-unreachable` | The controller got no answer from the GitHub API. | Check the controller's internet access. |
+| `github-error` | GitHub answered with a 5xx status, shown in the reason. | Try again later. |
+| `query-failed-http-N` | Any other status, with GitHub's message quoted. | Follow the quoted message. |
 
 #### Egress verdicts
 

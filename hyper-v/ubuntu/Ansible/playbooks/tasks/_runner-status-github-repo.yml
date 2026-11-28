@@ -2,11 +2,17 @@
 # Every page of one repository's runners, queried controller-side for
 # _runner-status-host.yml (loop_var: github_url). Adds one entry to
 # runner_status_github_by_url, keyed by github_url:
-#   status  - 200 when every page read cleanly, else the first failing page's
-#             HTTP status (-1 when the call got none).
+#   failure - empty when every page read cleanly. Else what stopped the first
+#             failing page and what to do about it, as `<name> (<fix>)`.
 #   runners - every runner from the pages that read cleanly.
-# A non-200 status is folded into the verdict rather than aborting, so one
+# A refused query is folded into the verdict rather than aborting, so one
 # repository's auth or rate problem still reports the rest.
+#
+# The failure is explained, not just numbered, because the status alone does
+# not say what to do: 401 means the token itself is bad, a 403 may be a
+# missing scope, missing admin access or a spent request budget, and a 404
+# is how GitHub hides a repository the token cannot see. GitHub's own
+# message is quoted where the status leaves more than one cause open.
 #
 # github_api_base_url defaults to the public API here: it is a
 # roles/runner_registration default that the bridge does not export as an
@@ -57,11 +63,35 @@
       {{ [runner_status_github_first_page]
          + (runner_status_github_more_pages.results | default([])) }}
     read_pages: "{{ pages | selectattr('status', 'equalto', 200) | list }}"
-    failed_statuses: >-
-      {{ pages | rejectattr('status', 'equalto', 200) | map(attribute='status') | list }}
+    failed_page: "{{ pages | rejectattr('status', 'equalto', 200) | first | default({}) }}"
+    failure: |-
+      {%- set status = failed_page.status | default(200) -%}
+      {%- set github_says = 'GitHub says "'
+            ~ (failed_page.json.message | default('nothing')) ~ '"' -%}
+      {#- GitHub sends this header at 0 once the token's request budget is spent. -#}
+      {%- set is_budget_spent =
+            (failed_page.x_ratelimit_remaining | default('') | string) == '0' -%}
+      {%- if status == 200 -%}
+      {%- elif status == -1 -%}
+      github-unreachable (the controller got no answer from the GitHub API;
+      {{- ' check its internet access)' -}}
+      {%- elif status == 401 -%}
+      token-rejected (the token is expired, revoked or mistyped; paste a valid one)
+      {%- elif status in [403, 429] and is_budget_spent -%}
+      rate-limited (the token's request budget is spent; wait for it to reset)
+      {%- elif status == 403 -%}
+      access-denied ({{ github_says }}; a classic token needs the repo scope
+      {{- ' and admin access to the repository)' -}}
+      {%- elif status == 404 -%}
+      repository-not-found (the token cannot see it, or githubUrl is wrong)
+      {%- elif status >= 500 -%}
+      github-error (GitHub answered HTTP {{ status }}; try again later)
+      {%- else -%}
+      query-failed-http-{{ status }} ({{ github_says }})
+      {%- endif -%}
   ansible.builtin.set_fact:
     runner_status_github_by_url: >-
       {{ runner_status_github_by_url | combine({github_url: {
-           'status': (failed_statuses + [200]) | first,
+           'failure': failure,
            'runners': read_pages | map(attribute='json.runners') | flatten(levels=1) | list,
          }}) }}

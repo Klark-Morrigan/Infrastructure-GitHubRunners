@@ -12,6 +12,11 @@
 # log shows one query per repository. runner-svc-down sits on the mock's
 # second page (see prepare), so it reads online only if every page is read.
 #
+# A refused query is explained, not just numbered. The mock fails any
+# repository named http-<status>, so runner-token-rejected carries a 401
+# through the whole host step into its report line, and a pass over
+# _runner-status-github-repo.yml alone covers every other kind of refusal.
+#
 # Egress runs twice. First against the container's own HTTP listener: the
 # probe reaches it, so no diagnosis runs. Then against a dead port, since the
 # default would hit api.github.com for real, which this hermetic scenario must
@@ -40,6 +45,15 @@
         runnerName: runner-gh-down
         runnerUsername: u-runner
         githubUrl: https://github.com/example/repo-up
+      - vmName: instance
+        runnerName: runner-token-rejected
+        runnerUsername: u-runner
+        githubUrl: https://github.com/example/http-401
+    # What the report says of a runner whose repository answers 401. It has no
+    # systemd unit in prepare's fixtures, so its service reads inactive.
+    token_rejected_runner: >-
+      instance/runner-token-rejected: DOWN [service=inactive,
+      github=token-rejected (the token is expired, revoked or mistyped; paste a valid one)
   tasks:
     - name: Probe the runners with egress open (local listener)
       ansible.builtin.include_tasks: ../../../../playbooks/tasks/_runner-status-host.yml
@@ -53,6 +67,7 @@
           - "instance/runner-up: UP [service=active, github=online, egress=ok]"
           - "instance/runner-svc-down: DOWN [service=inactive, github=online, egress=ok]"
           - "instance/runner-gh-down: DOWN [service=active, github=absent, egress=ok]"
+          - "{{ token_rejected_runner }}, egress=ok]"
       ansible.builtin.assert:
         that:
           - report_lines == expected_lines
@@ -84,10 +99,11 @@
           - "instance/runner-up: UP [service=active, github=online, {{ dead_egress }}]"
           - "instance/runner-svc-down: DOWN [service=inactive, github=online, {{ dead_egress }}]"
           - "instance/runner-gh-down: DOWN [service=active, github=absent, {{ dead_egress }}]"
+          - "{{ token_rejected_runner }}, {{ dead_egress }}]"
       ansible.builtin.assert:
         that:
           - report_lines == expected_lines
-          - up_flags == [true, false, false]
+          - up_flags == [true, false, false, false]
         fail_msg: "verdicts wrong: {{ up_flags }} {{ report_lines }}"
 
     - name: Assert GitHub was queried once per repository, for every page
@@ -101,7 +117,61 @@
           - /repos/example/repo-up/actions/runners?per_page=100&page=2
           - /repos/example/repo-svc/actions/runners?per_page=100&page=1
           - /repos/example/repo-svc/actions/runners?per_page=100&page=2
+          - /repos/example/http-401/actions/runners?per_page=100&page=1
       ansible.builtin.assert:
         that:
           - requests == expected_requests
         fail_msg: "GitHub requests wrong: {{ requests }}"
+
+    - name: Clear the per-repository GitHub results
+      ansible.builtin.set_fact:
+        runner_status_github_by_url: {}
+
+    - name: Query repositories GitHub refuses, one per kind of refusal
+      ansible.builtin.include_tasks: ../../../../playbooks/tasks/_runner-status-github-repo.yml
+      vars:
+        runner_status_github_page_size: 100
+      loop:
+        - https://github.com/example/http-401
+        - https://github.com/example/http-403
+        - https://github.com/example/http-403-rate-limited
+        - https://github.com/example/http-429-rate-limited
+        - https://github.com/example/http-404
+        - https://github.com/example/http-503
+        - https://github.com/example/http-418
+      loop_control:
+        loop_var: github_url
+
+    # A port nothing listens on: the call gets no HTTP answer at all.
+    - name: Query a repository when the GitHub API does not answer
+      ansible.builtin.include_tasks: ../../../../playbooks/tasks/_runner-status-github-repo.yml
+      vars:
+        runner_status_github_page_size: 100
+        github_api_base_url: "http://127.0.0.1:9"
+        github_url: https://github.com/example/no-answer
+
+    - name: Assert each refused query is explained
+      vars:
+        failures: >-
+          {{ runner_status_github_by_url | dict2items
+             | map(attribute='value.failure') | list }}
+        rate_limited: >-
+          rate-limited (the token's request budget is spent; wait for it to reset)
+        expected_failures:
+          - >-
+            token-rejected (the token is expired, revoked or mistyped; paste a valid one)
+          - >-
+            access-denied (GitHub says "mock failure"; a classic token needs the
+            repo scope and admin access to the repository)
+          - "{{ rate_limited }}"
+          - "{{ rate_limited }}"
+          - repository-not-found (the token cannot see it, or githubUrl is wrong)
+          - github-error (GitHub answered HTTP 503; try again later)
+          - query-failed-http-418 (GitHub says "mock failure")
+          - >-
+            github-unreachable (the controller got no answer from the GitHub API;
+            check its internet access)
+      ansible.builtin.assert:
+        that:
+          - failures == expected_failures
+        fail_msg: "failures wrong: {{ failures }}"

@@ -22,7 +22,16 @@ Callers:
 
     Tests/molecule/runner_status/default
         Exercises GET across pages (the status play reads every page of
-        a repository's runners).
+        a repository's runners) and GET failures (the play explains a
+        query GitHub refuses).
+
+Failing on request:
+
+    A repository named `http-<status>` answers every request with that
+    HTTP status and a `message` body, as GitHub does on a refusal. A
+    `-rate-limited` suffix adds the `X-RateLimit-Remaining: 0` header a
+    spent request budget carries. Naming the failure in the URL keeps a
+    test's intent in its own fixture, with no server state to set up.
 
 Two mocks would each pull in the same MockHandler / _registered /
 _send_json / log_message / argparse boilerplate, so consolidating
@@ -67,6 +76,15 @@ _DEFAULT_PER_PAGE = 30
 _DELETE_PATH_RE = re.compile(
     r"^/repos/[^/]+/[^/]+/actions/runners/(?P<runner_id>\d+)(?:\?.*)?$"
 )
+
+# /repos/<owner>/http-<status>[-rate-limited]/...: a repository whose name
+# asks for a failure. See "Failing on request" in the module docstring.
+_FAILING_REPO_RE = re.compile(
+    r"^/repos/[^/]+/http-(?P<status>\d{3})(?P<rate_limited>-rate-limited)?/"
+)
+
+# The body GitHub's refusals carry is a `message`; this is the mock's.
+_FAILURE_MESSAGE = "mock failure"
 
 
 class MockHandler(BaseHTTPRequestHandler):
@@ -114,11 +132,13 @@ class MockHandler(BaseHTTPRequestHandler):
         with open(MockHandler.log_path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec) + "\n")
 
-    def _send_json(self, status, payload):
+    def _send_json(self, status, payload, extra_headers=None):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -135,6 +155,17 @@ class MockHandler(BaseHTTPRequestHandler):
         # GitHub does: total_count covers every runner, the list holds one
         # page of them.
         url = urlsplit(self.path)
+        failure = _FAILING_REPO_RE.match(url.path)
+        if failure:
+            rate_limit_headers = (
+                {"X-RateLimit-Remaining": "0"} if failure.group("rate_limited") else {}
+            )
+            self._send_json(
+                int(failure.group("status")),
+                {"message": _FAILURE_MESSAGE},
+                rate_limit_headers,
+            )
+            return
         if url.path.endswith("/actions/runners"):
             query = parse_qs(url.query)
             per_page = int(query.get("per_page", [_DEFAULT_PER_PAGE])[0])
