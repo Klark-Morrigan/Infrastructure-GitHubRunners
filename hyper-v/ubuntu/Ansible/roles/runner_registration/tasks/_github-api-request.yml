@@ -16,20 +16,28 @@
 #     any real HTTP status satisfies `until` at once and passes through to
 #     the caller's failure policy below. Budget knobs are the
 #     runner_registration_api_retries / _retry_delay defaults (SSOT).
+#   - the explanation of a refused call: why GitHub refused it and what to
+#     do about it, from _explain-github-failure.yml. A bare status says
+#     neither, and no_log would hide GitHub's own message.
 #
 # Per-call surface and the destination fact arrive as vars:
-#   runner_registration_request_method       HTTP method (default GET)
-#   runner_registration_request_url          full request URL
-#   runner_registration_request_status_code  accepted status list
-#                                             (default [200])
-#   runner_registration_request_failed_when  failure override; default is
-#                                             "fail unless the status is
-#                                             accepted". The probe passes
-#                                             `false` to keep a non-200
-#                                             non-fatal so its own surfacing
-#                                             task can name the cause.
-#   runner_registration_request_register_as  name of the fact to publish
-#                                             the response under
+#
+#   runner_registration_request_method
+#     HTTP method (default GET)
+#
+#   runner_registration_request_url
+#     full request URL
+#
+#   runner_registration_request_status_code
+#     accepted status list (default [200])
+#
+#   runner_registration_request_is_failure_tolerated
+#     true keeps a refused call non-fatal; its explanation is
+#     still published. Default false: the call fails, naming it.
+#
+#   runner_registration_request_register_as
+#     name of the fact to publish the response under; its `failure` key
+#     holds the explanation, empty on success
 #
 # The response is republished under the caller's chosen fact name (a
 # templated set_fact key) rather than one shared register, because each
@@ -52,21 +60,29 @@
   retries: "{{ runner_registration_api_retries }}"
   delay: "{{ runner_registration_api_retry_delay }}"
   until: runner_registration_request_result.status | default(-1) != -1
-  # Failure policy is driven here, not by uri's native status_code, so one
-  # knob covers both shapes. Default: fail when the observed status is not
-  # in the accepted set (the uri module's own behaviour, restated so a
-  # caller can override it). The probe passes `false` to defer its non-200
-  # failure to its surfacing task, which no_log would otherwise censor.
-  failed_when: >-
-    {{ runner_registration_request_failed_when
-       | default(runner_registration_request_result.status | default(-1)
-                 not in (runner_registration_request_status_code
-                         | default([200]))) }}
+  # Never fails here: a refused call is explained below, then fails there
+  # with its reason, which no_log would censor on this task.
+  failed_when: false
+
+- name: Explain the GitHub API call's outcome
+  ansible.builtin.include_tasks: _explain-github-failure.yml
 
 # Publish the response under the caller's fact so downstream tasks keep
 # their existing, self-documenting names. no_log: true because the mint
 # responses carry a live registration / removal token in the body.
 - name: Publish the GitHub API response under the caller's fact name
   ansible.builtin.set_fact:
-    "{{ runner_registration_request_register_as }}": "{{ runner_registration_request_result }}"
+    "{{ runner_registration_request_register_as }}": >-
+      {{ runner_registration_request_result
+         | combine({'failure': runner_registration_request_failure}) }}
   no_log: true
+
+# Not no_log: the explanation and the URL carry no token.
+- name: Fail with the reason GitHub refused the call
+  ansible.builtin.fail:
+    msg: >-
+      GitHub API {{ runner_registration_request_method | default('GET') }}
+      {{ runner_registration_request_url }} failed: {{ runner_registration_request_failure }}
+  when:
+    - runner_registration_request_failure | length > 0
+    - not (runner_registration_request_is_failure_tolerated | default(false) | bool)

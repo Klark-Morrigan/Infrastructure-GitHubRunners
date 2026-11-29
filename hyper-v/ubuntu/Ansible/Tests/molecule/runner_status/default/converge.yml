@@ -16,6 +16,14 @@
 # repository named http-<status>, so runner-token-rejected carries a 401
 # through the whole host step into its report line, and a pass over
 # _runner-status-github-repo.yml alone covers every other kind of refusal.
+# The role's own callers explain the same way, since they share its
+# request file: the probe fails with the reason, and a refused mint or
+# delete publishes it.
+#
+# The entries come from github_runners_config through runner_entry_resolve,
+# as in the play: every include of the runner_registration role re-runs that
+# resolver as a meta dependency, so a vm_runner_entries set here would be
+# reset.
 #
 # Egress runs twice. First against the container's own HTTP listener: the
 # probe reaches it, so no diagnosis runs. Then against a dead port, since the
@@ -32,7 +40,7 @@
     github_api_base_url: "http://127.0.0.1:18082"
     runner_egress_probe_url: "http://127.0.0.1:9"
     mock_log: /tmp/runner-status-mock.log
-    vm_runner_entries:
+    github_runners_config:
       - vmName: instance
         runnerName: runner-up
         runnerUsername: u-runner
@@ -54,7 +62,18 @@
     token_rejected_runner: >-
       instance/runner-token-rejected: DOWN [service=inactive,
       github=token-rejected (the token is expired, revoked or mistyped; paste a valid one)
+    token_rejected: >-
+      token-rejected (the token is expired, revoked or mistyped; paste a valid one)
+    access_denied_fix: >-
+      the token needs the repo scope (classic) or Administration permission
+      (fine-grained), and admin access to the repository
+    rate_limited: >-
+      rate-limited (the token's request budget is spent; wait for it to reset)
   tasks:
+    - name: Resolve declared runner entries for this host
+      ansible.builtin.include_role:
+        name: runner_entry_resolve
+
     - name: Probe the runners with egress open (local listener)
       ansible.builtin.include_tasks: ../../../../playbooks/tasks/_runner-status-host.yml
       vars:
@@ -123,55 +142,154 @@
           - requests == expected_requests
         fail_msg: "GitHub requests wrong: {{ requests }}"
 
-    - name: Clear the per-repository GitHub results
+    - name: Clear the per-repository GitHub results and the token rejection
       ansible.builtin.set_fact:
         runner_status_github_by_url: {}
+        runner_status_github_token_rejection: ''
 
-    - name: Query repositories GitHub refuses, one per kind of refusal
-      ansible.builtin.include_tasks: ../../../../playbooks/tasks/_runner-status-github-repo.yml
-      vars:
-        runner_status_github_page_size: 100
-      loop:
-        - https://github.com/example/http-401
-        - https://github.com/example/http-403
-        - https://github.com/example/http-403-rate-limited
-        - https://github.com/example/http-429-rate-limited
-        - https://github.com/example/http-404
-        - https://github.com/example/http-503
-        - https://github.com/example/http-418
-      loop_control:
-        loop_var: github_url
-
-    # A port nothing listens on: the call gets no HTTP answer at all.
+    # A port nothing listens on: the call gets no HTTP answer at all. One
+    # try, as the retry of a call that got no answer is not under test.
     - name: Query a repository when the GitHub API does not answer
       ansible.builtin.include_tasks: ../../../../playbooks/tasks/_runner-status-github-repo.yml
       vars:
-        runner_status_github_page_size: 100
         github_api_base_url: "http://127.0.0.1:9"
         github_url: https://github.com/example/no-answer
+        runner_registration_api_retries: 1
+        runner_registration_api_retry_delay: 0
+
+    # http-401 goes last: once the token is rejected, nothing after it is
+    # queried.
+    - name: Query repositories GitHub refuses, one per kind of refusal
+      ansible.builtin.include_tasks: ../../../../playbooks/tasks/_runner-status-github-repo.yml
+      loop:
+        - https://github.com/example/http-403
+        - https://github.com/example/http-403-budget-spent
+        - https://github.com/example/http-403-retry-after
+        - https://github.com/example/http-429-budget-spent
+        - https://github.com/example/http-404
+        - https://github.com/example/http-503
+        - https://github.com/example/http-503-from-page-2
+        - https://github.com/example/http-418
+        - https://github.com/example/http-418-no-message
+        - https://github.com/example/http-401
+      loop_control:
+        loop_var: github_url
 
     - name: Assert each refused query is explained
       vars:
         failures: >-
           {{ runner_status_github_by_url | dict2items
              | map(attribute='value.failure') | list }}
-        rate_limited: >-
-          rate-limited (the token's request budget is spent; wait for it to reset)
         expected_failures:
           - >-
-            token-rejected (the token is expired, revoked or mistyped; paste a valid one)
-          - >-
-            access-denied (GitHub says "mock failure"; a classic token needs the
-            repo scope and admin access to the repository)
+            github-unreachable (no answer came from the GitHub API; check this
+            machine's internet access)
+          - access-denied (GitHub says "mock failure"; {{ access_denied_fix }})
+          - "{{ rate_limited }}"
           - "{{ rate_limited }}"
           - "{{ rate_limited }}"
           - repository-not-found (the token cannot see it, or githubUrl is wrong)
           - github-error (GitHub answered HTTP 503; try again later)
-          - query-failed-http-418 (GitHub says "mock failure")
+          - github-error (GitHub answered HTTP 503; try again later)
           - >-
-            github-unreachable (the controller got no answer from the GitHub API;
-            check its internet access)
+            query-failed-http-418 (GitHub says "mock failure"; look the status up in
+            GitHub's REST API docs)
+          - query-failed-http-418 (look the status up in GitHub's REST API docs)
+          - "{{ token_rejected }}"
       ansible.builtin.assert:
         that:
           - failures == expected_failures
         fail_msg: "failures wrong: {{ failures }}"
+
+    # The mock fails http-503-from-page-2 on its second page only.
+    - name: Assert a later page's failure keeps the earlier pages' runners
+      vars:
+        later_page_failure: >-
+          {{ runner_status_github_by_url['https://github.com/example/http-503-from-page-2'] }}
+      ansible.builtin.assert:
+        that:
+          - later_page_failure.runners | length == 100
+        fail_msg: "earlier pages' runners lost: {{ later_page_failure.runners | length }}"
+
+    - name: Read the mock's request log before querying after the rejection
+      ansible.builtin.slurp:
+        src: "{{ mock_log }}"
+      delegate_to: localhost
+      register: mock_log_before_rejected
+
+    - name: Query a working repository after the token was rejected
+      ansible.builtin.include_tasks: ../../../../playbooks/tasks/_runner-status-github-repo.yml
+      vars:
+        github_url: https://github.com/example/repo-after-rejection
+
+    - name: Read the mock's request log after querying after the rejection
+      ansible.builtin.slurp:
+        src: "{{ mock_log }}"
+      delegate_to: localhost
+      register: mock_log_after_rejected
+
+    - name: Assert a rejected token stops further queries
+      vars:
+        after_rejection: >-
+          {{ runner_status_github_by_url['https://github.com/example/repo-after-rejection'] }}
+      ansible.builtin.assert:
+        that:
+          - after_rejection.failure == token_rejected
+          - after_rejection.runners == []
+          - mock_log_after_rejected.content == mock_log_before_rejected.content
+        fail_msg: "queried after the rejection: {{ after_rejection.failure }}"
+
+    - name: Probe a repository whose token GitHub rejects
+      block:
+        - name: Run the registration role's existence probe
+          ansible.builtin.include_role:
+            name: runner_registration
+            tasks_from: _probe-github
+          # The probe's input, as the role's own callers pass it.
+          loop:
+            - runnerName: runner-probed
+              githubUrl: https://github.com/example/http-401
+          loop_control:
+            loop_var: entry
+
+        - name: Fail, as a refused probe must not pass
+          ansible.builtin.fail:
+            msg: the probe of a rejected token passed
+
+      rescue:
+        - name: Assert the probe failed with the reason and the fix
+          vars:
+            probe_path: /repos/example/http-401/actions/runners?per_page=100
+            expected_message: >-
+              GitHub API GET {{ github_api_base_url }}{{ probe_path }} failed:
+              {{ token_rejected }}
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg == expected_message
+            fail_msg: "probe failure wrong: {{ ansible_failed_result.msg }}"
+
+    - name: Call GitHub for a mint and a delete it refuses
+      ansible.builtin.include_role:
+        name: runner_registration
+        tasks_from: _github-api-request
+      vars:
+        runner_registration_request_method: "{{ item.method }}"
+        runner_registration_request_url: >-
+          {{ github_api_base_url }}/repos/example/http-403/actions/runners/{{ item.path }}
+        runner_registration_request_status_code: "{{ item.accepted }}"
+        runner_registration_request_is_failure_tolerated: true
+        runner_registration_request_register_as: "refused_{{ item.method | lower }}"
+      loop:
+        - {method: POST, path: registration-token, accepted: [201]}
+        - {method: DELETE, path: "7", accepted: [200, 204, 404]}
+      loop_control:
+        label: "{{ item.method }}"
+
+    - name: Assert a refused mint and delete publish their reason
+      vars:
+        access_denied: access-denied (GitHub says "mock failure"; {{ access_denied_fix }})
+      ansible.builtin.assert:
+        that:
+          - refused_post.failure == access_denied
+          - refused_delete.failure == access_denied
+        fail_msg: "refusals wrong: {{ refused_post.failure }} / {{ refused_delete.failure }}"

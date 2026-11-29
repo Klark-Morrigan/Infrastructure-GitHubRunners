@@ -55,79 +55,93 @@ function Invoke-VmRunnerGroup {
         $runnerUser = $userGroup.Name
 
         Invoke-RunnerInstall `
-            -SshClient     $SshClient `
-            -VmName        $VmName `
+            -SshClient $SshClient `
+            -VmName $VmName `
             -RunnerEntries @($userGroup.Group | ForEach-Object { $_.Entry }) `
             -RunnerVersion $RunnerVersion `
-            -HostBaseUrl   $HostBaseUrl
+            -HostBaseUrl $HostBaseUrl
 
         foreach ($target in $userGroup.Group) {
-            $entry      = $target.Entry
+
+            $entry = $target.Entry
+
             $entryPaths = Get-RunnerPaths `
-                -RunnerUser    $runnerUser `
+                -RunnerUser $runnerUser `
                 -RunnerVersion $RunnerVersion `
-                -RunnerName    $entry.runnerName
+                -RunnerName $entry.runnerName
 
             $registration = Get-GitHubRunnerRegistration `
-                -Token      $Token `
-                -GithubUrl  $entry.githubUrl `
+                -Token $Token `
+                -GithubUrl $entry.githubUrl `
                 -RunnerName $entry.runnerName
 
             $serviceActive = Test-RunnerServiceActive `
-                -SshClient  $SshClient `
-                -VmName     $VmName `
+                -SshClient $SshClient `
+                -VmName $VmName `
                 -RunnerName $entry.runnerName
 
             if ($registration -and $serviceActive) {
-                Write-Host "[$VmName] Runner '$($entry.runnerName)': healthy - skipping." `
+
+                Write-Host `
+                    "[$VmName] Runner '$($entry.runnerName)': healthy - skipping." `
                     -ForegroundColor Green
             }
-            elseif ($registration -and -not $serviceActive) {
+            elseif ($registration `
+                    -and -not $serviceActive) {
+
                 # Distinguish "unit installed but stopped" from "unit never
                 # installed". The latter happens when a previous run succeeded
                 # at config.sh but failed before svc.sh install.
                 $serviceName = Get-RunnerServiceName `
-                    -SshClient  $SshClient `
+                    -SshClient $SshClient `
                     -RunnerName $entry.runnerName
 
                 if ($serviceName) {
+
                     Start-RunnerService `
-                        -SshClient  $SshClient `
-                        -VmName     $VmName `
+                        -SshClient $SshClient `
+                        -VmName $VmName `
                         -RunnerName $entry.runnerName
                 }
                 else {
-                    Write-Host ("[$VmName] Runner '$($entry.runnerName)': registered " +
+
+                    Write-Host (
+                        "[$VmName] Runner '$($entry.runnerName)': registered " +
                         "but service unit missing - installing service only.") `
                         -ForegroundColor Yellow
 
                     Invoke-RunnerRegistration `
-                        -SshClient  $SshClient `
-                        -VmName     $VmName `
+                        -SshClient $SshClient `
+                        -VmName $VmName `
                         -RunnerUser $runnerUser `
-                        -Entry      $entry `
-                        -RunnerDir  $entryPaths.RunnerDir `
+                        -Entry $entry `
+                        -RunnerDir $entryPaths.RunnerDir `
                         -SkipConfig
                 }
             }
             else {
-                $parts    = $entry.githubUrl.TrimEnd('/') -split '/'
-                $owner    = $parts[-2]
-                $repo     = $parts[-1]
+                $parts = $entry.
+                    githubUrl.
+                    TrimEnd('/') `
+                    -split '/'
+
+                $owner = $parts[-2]
+                $repo = $parts[-1]
 
                 # Registration token expires in 1hr - fetch immediately before use.
-                $regToken = (Invoke-GitHubApi `
-                    -Token    $Token `
+                $regToken = (Invoke-RunnerGitHubApi `
+                    -Token $Token `
                     -Endpoint "repos/$owner/$repo/actions/runners/registration-token" `
-                    -Method   'Post').token
+                    -Method 'Post').
+                    token
 
                 Invoke-RunnerRegistration `
-                    -SshClient  $SshClient `
-                    -VmName     $VmName `
+                    -SshClient $SshClient `
+                    -VmName $VmName `
                     -RunnerUser $runnerUser `
-                    -Entry      $entry `
-                    -Token      $regToken `
-                    -RunnerDir  $entryPaths.RunnerDir
+                    -Entry $entry `
+                    -Token $regToken `
+                    -RunnerDir $entryPaths.RunnerDir
             }
         }
     }

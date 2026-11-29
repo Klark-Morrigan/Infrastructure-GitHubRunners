@@ -139,8 +139,8 @@ branches:
 Per-entry implementation lives in
 [`tasks/_remove-one.yml`](tasks/_remove-one.yml), included once per
 entry from [`tasks/remove.yml`](tasks/remove.yml) so each runner's
-probe and token facts stay scoped to that iteration. Three small
-shared files keep both directions on the same wire surface:
+probe and token facts stay scoped to that iteration. Small shared
+files keep both directions on the same wire surface:
 
 - [`tasks/_assert-token.yml`](tasks/_assert-token.yml) — the
   empty-`github_token` fast-fail gate. `main.yml` and `remove.yml`
@@ -158,12 +158,21 @@ shared files keep both directions on the same wire surface:
   guarding `when:` differs.
 - [`tasks/_github-api-request.yml`](tasks/_github-api-request.yml) —
   the shared request envelope every GitHub call (probe, both mints,
-  orphan delete, and the unreachable-VM force-delete in
-  [`playbooks/tasks/_handle-unreachable-entry.yml`](../../playbooks/tasks/_handle-unreachable-entry.yml))
+  orphan delete, the unreachable-VM force-delete in
+  [`playbooks/tasks/_handle-unreachable-entry.yml`](../../playbooks/tasks/_handle-unreachable-entry.yml),
+  and the status check's page queries in
+  [`playbooks/tasks/_runner-status-github-page.yml`](../../playbooks/tasks/_runner-status-github-page.yml))
   routes through: `delegate_to: localhost`, the `token <PAT>` auth
   header, `no_log`, and the transient-DNS retry. Callers pass the
   per-call method / URL / accepted status codes and the fact name to
   publish the response under.
+  A refused call fails with why GitHub refused it and the fix,
+  unless the caller tolerates it;
+  either way the response's `failure` key holds that explanation.
+- [`tasks/_explain-github-failure.yml`](tasks/_explain-github-failure.yml) —
+  picks that explanation from the rules in
+  [`github-api-failure-reasons.json`](../../../shared/github-api-failure-reasons.json),
+  which the PowerShell flow reads too.
 
 The on-disk marker files (`.runner`, `.credentials`) are not touched
 by this role on the remove path — they live inside

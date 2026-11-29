@@ -1,0 +1,42 @@
+{
+  "description": "Why a GitHub runners API call failed, and what to do about it. Read by both runner implementations: the Ansible runner_registration role and the PowerShell flow. The first rule that matches wins. A rule matches when its status is in 'statuses' (any status when absent), the status is at least 'statusAtLeast' (when present), and, for 'whenRateLimited', the response says the request budget is spent. The explanation reads '<reason> (<fix>)'. '{status}' in either is the HTTP status. 'quotesGitHubMessage' puts GitHub's own message ahead of the fix when it sent one. Status -1 means no answer came at all.",
+  "rules": [
+    {
+      "statuses": [-1],
+      "reason": "github-unreachable",
+      "fix": "no answer came from the GitHub API; check this machine's internet access"
+    },
+    {
+      "statuses": [401],
+      "reason": "token-rejected",
+      "fix": "the token is expired, revoked or mistyped; paste a valid one"
+    },
+    {
+      "statuses": [403, 429],
+      "whenRateLimited": true,
+      "reason": "rate-limited",
+      "fix": "the token's request budget is spent; wait for it to reset"
+    },
+    {
+      "statuses": [403],
+      "quotesGitHubMessage": true,
+      "reason": "access-denied",
+      "fix": "the token needs the repo scope (classic) or Administration permission (fine-grained), and admin access to the repository"
+    },
+    {
+      "statuses": [404],
+      "reason": "repository-not-found",
+      "fix": "the token cannot see it, or githubUrl is wrong"
+    },
+    {
+      "statusAtLeast": 500,
+      "reason": "github-error",
+      "fix": "GitHub answered HTTP {status}; try again later"
+    },
+    {
+      "quotesGitHubMessage": true,
+      "reason": "query-failed-http-{status}",
+      "fix": "look the status up in GitHub's REST API docs"
+    }
+  ]
+}

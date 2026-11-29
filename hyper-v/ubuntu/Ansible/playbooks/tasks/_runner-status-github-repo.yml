@@ -2,17 +2,17 @@
 # Every page of one repository's runners, queried controller-side for
 # _runner-status-host.yml (loop_var: github_url). Adds one entry to
 # runner_status_github_by_url, keyed by github_url:
-#   failure - empty when every page read cleanly. Else what stopped the first
-#             failing page and what to do about it, as `<name> (<fix>)`.
+#   failure - empty when every page read cleanly. Else why GitHub refused the
+#             first failing page and the fix, as the runner_registration
+#             role's request file explains it.
 #   runners - every runner from the pages that read cleanly.
 # A refused query is folded into the verdict rather than aborting, so one
 # repository's auth or rate problem still reports the rest.
 #
-# The failure is explained, not just numbered, because the status alone does
-# not say what to do: 401 means the token itself is bad, a 403 may be a
-# missing scope, missing admin access or a spent request budget, and a 404
-# is how GitHub hides a repository the token cannot see. GitHub's own
-# message is quoted where the status leaves more than one cause open.
+# A rejected token (401) is rejected for every repository, so once one
+# repository reports it, the rest are not queried and report the same.
+# runner_status_github_token_rejection carries it from one repository to
+# the next; _runner-status-host.yml empties it at the start of each host.
 #
 # github_api_base_url defaults to the public API here: it is a
 # roles/runner_registration default that the bridge does not export as an
@@ -25,73 +25,52 @@
       {{ github_api_base_url | default('https://api.github.com') }}/repos/{{ github_url
          | urlsplit('path') | regex_replace('^/', '') | regex_replace('\.git$', '')
       }}/actions/runners
+    # GitHub's largest page, so most repositories take one request.
+    runner_status_github_page_size: 100
+    runner_status_github_pages: []
 
 - name: Query GitHub for the first page of the repository's runners
-  ansible.builtin.uri:
-    url: "{{ runner_status_github_endpoint }}?per_page={{ runner_status_github_page_size }}&page=1"
-    headers: &github_headers
-      Authorization: "token {{ github_token }}"
-      Accept: application/vnd.github+json
-  delegate_to: localhost
-  register: runner_status_github_first_page
-  no_log: true
-  failed_when: false
+  ansible.builtin.include_tasks: _runner-status-github-page.yml
+  vars:
+    page: 1
+  when: runner_status_github_token_rejection | length == 0
 
 # total_count covers every runner, so it names how many pages there are.
 - name: Query GitHub for the repository's remaining pages
+  ansible.builtin.include_tasks: _runner-status-github-page.yml
   vars:
+    first_page: "{{ runner_status_github_pages | first | default({}) }}"
     page_count: >-
-      {{ ((runner_status_github_first_page.json.total_count | default(0) | int)
+      {{ ((first_page.json.total_count | default(0) | int)
           + runner_status_github_page_size - 1) // runner_status_github_page_size }}
-  ansible.builtin.uri:
-    url: >-
-      {{ runner_status_github_endpoint }}?per_page={{ runner_status_github_page_size
-      }}&page={{ page }}
-    headers: *github_headers
   loop: "{{ range(2, (page_count | int) + 1) | list }}"
   loop_control:
     loop_var: page
-  when: runner_status_github_first_page.status == 200
-  delegate_to: localhost
-  register: runner_status_github_more_pages
-  no_log: true
-  failed_when: false
+  when: first_page.failure | default('not queried') | length == 0
+
+# The page responses stay no_log; their statuses do not, so -v shows where a
+# query failed.
+- name: Show each page's HTTP status
+  ansible.builtin.debug:
+    msg: >-
+      {{ github_url }} HTTP status per page, from page 1:
+      {{ runner_status_github_pages | map(attribute='status') | join(', ')
+         | default('none, the token was already rejected', true) }}
+    verbosity: 1
 
 - name: Record the repository's runners
   vars:
-    pages: >-
-      {{ [runner_status_github_first_page]
-         + (runner_status_github_more_pages.results | default([])) }}
-    read_pages: "{{ pages | selectattr('status', 'equalto', 200) | list }}"
-    failed_page: "{{ pages | rejectattr('status', 'equalto', 200) | first | default({}) }}"
-    failure: |-
-      {%- set status = failed_page.status | default(200) -%}
-      {%- set github_says = 'GitHub says "'
-            ~ (failed_page.json.message | default('nothing')) ~ '"' -%}
-      {#- GitHub sends this header at 0 once the token's request budget is spent. -#}
-      {%- set is_budget_spent =
-            (failed_page.x_ratelimit_remaining | default('') | string) == '0' -%}
-      {%- if status == 200 -%}
-      {%- elif status == -1 -%}
-      github-unreachable (the controller got no answer from the GitHub API;
-      {{- ' check its internet access)' -}}
-      {%- elif status == 401 -%}
-      token-rejected (the token is expired, revoked or mistyped; paste a valid one)
-      {%- elif status in [403, 429] and is_budget_spent -%}
-      rate-limited (the token's request budget is spent; wait for it to reset)
-      {%- elif status == 403 -%}
-      access-denied ({{ github_says }}; a classic token needs the repo scope
-      {{- ' and admin access to the repository)' -}}
-      {%- elif status == 404 -%}
-      repository-not-found (the token cannot see it, or githubUrl is wrong)
-      {%- elif status >= 500 -%}
-      github-error (GitHub answered HTTP {{ status }}; try again later)
-      {%- else -%}
-      query-failed-http-{{ status }} ({{ github_says }})
-      {%- endif -%}
+    failed_page: >-
+      {{ runner_status_github_pages | rejectattr('failure', 'equalto', '')
+         | first | default({}) }}
   ansible.builtin.set_fact:
     runner_status_github_by_url: >-
       {{ runner_status_github_by_url | combine({github_url: {
-           'failure': failure,
-           'runners': read_pages | map(attribute='json.runners') | flatten(levels=1) | list,
+           'failure': runner_status_github_token_rejection
+                      | default(failed_page.failure | default(''), true),
+           'runners': runner_status_github_pages | selectattr('failure', 'equalto', '')
+                      | map(attribute='json.runners') | flatten(levels=1) | list,
          }}) }}
+    runner_status_github_token_rejection: >-
+      {{ ((failed_page.status | default(0) | int) == 401)
+         | ternary(failed_page.failure | default(''), runner_status_github_token_rejection) }}

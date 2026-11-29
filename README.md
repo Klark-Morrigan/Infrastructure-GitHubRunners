@@ -257,6 +257,11 @@ A classic personal access token needs the `repo` scope, for public and private r
 and its owner needs admin access to each repository.
 GitHub documents no narrower scope for its runner endpoints: `public_repo` is not listed for any of them.
 
+A fine-grained personal access token needs the repository permission "Administration" on each repository.
+Read access covers the status check.
+Registering and removing runners need write access,
+since they mint registration and removal tokens and delete runners.
+
 The token is used to:
 
 - resolve the latest runner version via the GitHub Releases API,
@@ -490,15 +495,26 @@ with its fix in parentheses:
 github=token-rejected (the token is expired, revoked or mistyped; paste a valid one)
 ```
 
+A rejected token is rejected for every repository,
+so after the first 401 the check stops querying GitHub for that VM's other repositories,
+and their runners show the same reason.
+
+Registering and removing runners explain a refused GitHub call the same way, and then stop.
+Both implementations read the reasons and fixes from one file,
+[github-api-failure-reasons.json](hyper-v/ubuntu/shared/github-api-failure-reasons.json),
+so their wording matches.
+
 | Reason | What happened | Fix |
 |---|---|---|
 | `token-rejected` | GitHub answered 401. | Paste a valid token: this one is expired, revoked or mistyped. |
-| `access-denied` | GitHub answered 403, and its own message is quoted. | Most often the token lacks the `repo` scope, or its owner lacks admin access to the repository. See [Token requirements](#token-requirements). |
-| `rate-limited` | GitHub answered 403 or 429 with the token's request budget at zero. | Wait for the budget to reset. |
+| `access-denied` | GitHub answered 403, and its own message is quoted. | Most often the token lacks the `repo` scope (classic) or the Administration permission (fine-grained), or its owner lacks admin access to the repository. See [Token requirements](#token-requirements). |
+| `rate-limited` | GitHub answered 403 or 429 with the token's request budget at zero, or asked the caller to wait (a `Retry-After` header). | Wait for the budget to reset. |
 | `repository-not-found` | GitHub answered 404, which is also how it hides a repository the token cannot see. | Check the token's access, and the `githubUrl` in the runner config. |
-| `github-unreachable` | The controller got no answer from the GitHub API. | Check the controller's internet access. |
-| `github-error` | GitHub answered with a 5xx status, shown in the reason. | Try again later. |
-| `query-failed-http-N` | Any other status, with GitHub's message quoted. | Follow the quoted message. |
+| `github-unreachable` | No answer came from the GitHub API. | Check the internet access of the machine that called it. |
+| `github-error` | GitHub answered with a 5xx status, shown in the fix. | Try again later. |
+| `query-failed-http-N` | Any other status, with GitHub's message quoted when it sent one. | Look the status up in GitHub's REST API docs. |
+
+Run with `-v` to see the HTTP status of each page the check read.
 
 #### Egress verdicts
 

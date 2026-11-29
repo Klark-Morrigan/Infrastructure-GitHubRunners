@@ -9,8 +9,8 @@
 #      facts the URI URL can read without repeating the parse.
 #   2. GET /repos/<owner>/<repo>/actions/runners via _github-api-request.yml
 #      (the shared request envelope: delegate_to: localhost, auth header,
-#      no_log, retry). This probe passes failed_when: false so a non-200
-#      is deferred to the surfacing task, which names the cause.
+#      no_log, retry). A refused probe fails there, with the reason GitHub
+#      refused it and the fix.
 #   3. Record whether GitHub already knows this entry's runner by name
 #      as the boolean `runner_registration_on_github`. The same fact
 #      name drives the reconcile decision in the register direction and
@@ -33,26 +33,7 @@
     runner_registration_request_url: >-
       {{ github_api_base_url }}/repos/{{ runner_registration_entry_owner
       }}/{{ runner_registration_entry_repo }}/actions/runners?per_page=100
-    # Keep a non-200 non-fatal so the surfacing task below can name the
-    # cause; no_log would otherwise censor it to an opaque line.
-    runner_registration_request_failed_when: false
     runner_registration_request_register_as: runner_registration_runners_resp
-
-# The PAT lives only in the request headers, never in the response, so
-# re-emitting the status + GitHub's error message here (this task is NOT
-# no_log) exposes the real cause - 401 bad credentials, 403 rate limit or
-# missing scope, etc. - without leaking the token. Runs before the
-# set_fact below, which assumes a 200 body with a .json.runners list.
-- name: Fail with the GitHub API error when the runner probe did not return 200
-  ansible.builtin.fail:
-    msg: >-
-      GitHub runners probe for {{ runner_registration_entry_owner }}/{{
-      runner_registration_entry_repo }} returned HTTP {{
-      runner_registration_runners_resp.status | default('n/a') }}:
-      {{ runner_registration_runners_resp.json.message
-         | default(runner_registration_runners_resp.msg
-                   | default('no response body')) }}
-  when: runner_registration_runners_resp.status | default(0) != 200
 
 - name: Record whether GitHub already knows this runner by name
   ansible.builtin.set_fact:
