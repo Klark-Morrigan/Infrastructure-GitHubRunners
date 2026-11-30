@@ -29,3 +29,9 @@ github_api_base_url: "https://api.github.com"  # noqa: var-naming[no-role-prefix
 # retried pointlessly nor masked. Single source of truth for both knobs.
 runner_registration_api_retries: 5
 runner_registration_api_retry_delay: 3
+
+# Why a GitHub API call failed, and its fix, as rules both runner
+# implementations read: the PowerShell flow loads the same file, so the
+# wording cannot drift between them. It lives in the slice the two share.
+runner_registration_failure_reasons_path: >-
+  {{ role_path }}/../../../shared/github-api-failure-reasons.json

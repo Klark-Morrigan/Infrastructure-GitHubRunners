@@ -7,9 +7,10 @@
 # Two independent signals make a runner UP:
 #   service_active - its systemd unit is `active` on the VM.
 #   github_status  - GitHub's view of it (online / offline). 'absent' when
-#                    GitHub does not list it; 'query-failed-http-N' when the
-#                    API call itself failed (surfaced, not hidden, even though
-#                    the query is no_log for the PAT).
+#                    GitHub does not list it. When the API call itself failed,
+#                    the reason and its fix from _runner-status-github-repo.yml
+#                    (surfaced, not hidden, even though the query is no_log
+#                    for the PAT).
 # The egress facts from _runner-status-egress.yml ride along for diagnosis
 # only; they do not change the verdict.
 #
@@ -21,6 +22,7 @@
   ansible.builtin.set_fact:
     runner_status_results: []
     runner_status_github_by_url: {}
+    runner_status_github_token_rejection: ''
 
 - name: Check the VM answers over SSH
   ansible.builtin.ping:
@@ -60,9 +62,6 @@
 
 - name: Query GitHub for every page of each repository's runners
   ansible.builtin.include_tasks: _runner-status-github-repo.yml
-  vars:
-    # GitHub's largest page, so most repositories take one request.
-    runner_status_github_page_size: 100
   loop: "{{ vm_runner_entries | map(attribute='githubUrl') | unique | list }}"
   loop_control:
     loop_var: github_url
@@ -83,9 +82,9 @@
         {#- The matching runner object, or {} when GitHub does not list it. -#}
         {%- set github_runner = github.runners
               | selectattr('name', 'equalto', entry.runnerName) | first | default({}) -%}
-        {%- set github_status = (github.status != 200)
-              | ternary('query-failed-http-' ~ github.status,
-                        github_runner.status | default('absent')) -%}
+        {#- A refused query explains itself; else the runner's state, or absent. -#}
+        {%- set github_status = github.failure
+              | default(github_runner.status | default('absent'), true) -%}
         {%- set github_busy = github_runner.busy | default(false) | bool -%}
         {#- The unit is actions.runner.<owner-repo>.<runner>.service; matching
             the whole last segment keeps runner-up from matching x-runner-up. -#}

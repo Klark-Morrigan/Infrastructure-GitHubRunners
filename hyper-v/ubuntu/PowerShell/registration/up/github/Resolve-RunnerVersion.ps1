@@ -24,15 +24,19 @@ function Resolve-RunnerVersion {
         [string] $Token
     )
 
-    $response = Invoke-GitHubApi `
-        -Token    $Token `
+    $response = Invoke-RunnerGitHubApi `
+        -Token $Token `
         -Endpoint 'repos/actions/runner/releases/latest'
 
     # tag_name is formatted as 'v2.317.0'; strip the leading 'v' so the
     # version string can be used directly in filenames and directory paths.
-    $version = $response.tag_name -replace '^v', ''
+    $version = $response.
+        tag_name `
+        -replace '^v', ''
 
-    Write-Host "Latest runner version: $version" -ForegroundColor Cyan
+    Write-Host `
+        "Latest runner version: $version" `
+        -ForegroundColor Cyan
 
     $version
 }

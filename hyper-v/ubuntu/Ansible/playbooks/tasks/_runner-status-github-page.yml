@@ -1,0 +1,27 @@
+---
+# One page of one repository's runners, for _runner-status-github-repo.yml
+# (vars: page). The call goes through the runner_registration role's request
+# file, so the status report shares the registration flow's auth header,
+# no_log, retry of a call that got no answer, and the explanation of a
+# refused call. Appends the response, with its page number, to
+# runner_status_github_pages.
+
+- name: Query GitHub for one page of the repository's runners
+  ansible.builtin.include_role:
+    name: runner_registration
+    tasks_from: _github-api-request
+  vars:
+    runner_registration_request_url: >-
+      {{ runner_status_github_endpoint }}?per_page={{ runner_status_github_page_size
+      }}&page={{ page }}
+    # A refused page is reported, not fatal: one repository's problem must
+    # not stop the rest of the report.
+    runner_registration_request_is_failure_tolerated: true
+    runner_registration_request_register_as: runner_status_github_page_response
+
+- name: Keep the page's response
+  ansible.builtin.set_fact:
+    runner_status_github_pages: >-
+      {{ runner_status_github_pages
+         + [runner_status_github_page_response | combine({'page': page})] }}
+  no_log: true

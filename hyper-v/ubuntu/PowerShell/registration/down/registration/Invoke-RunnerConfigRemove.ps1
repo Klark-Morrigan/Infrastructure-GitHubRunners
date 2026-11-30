@@ -11,7 +11,7 @@
 #   existing SSH connection.
 #
 #   Steps performed:
-#     1. Fetch a short-lived removal token via Invoke-GitHubApi.
+#     1. Fetch a short-lived removal token via Invoke-RunnerGitHubApi.
 #     2. Run config.sh remove --unattended as RunnerUser from the runner
 #        directory. config.sh runs as RunnerUser (via sudoers-permitted
 #        'sudo -u') so credential files owned by the service user are
@@ -50,25 +50,32 @@ function Invoke-RunnerConfigRemove {
     )
 
     $runnerName = $Entry.runnerName
-    $parts      = $Entry.githubUrl.TrimEnd('/') -split '/'
-    $owner      = $parts[-2]
-    $repo       = $parts[-1]
+
+    $parts = $Entry.
+        githubUrl.
+        TrimEnd('/') `
+        -split '/'
+
+    $owner = $parts[-2]
+    $repo = $parts[-1]
 
     # Removal token expires in 1hr - fetch immediately before use.
-    $removeToken = (Invoke-GitHubApi `
-        -Token    $Token `
+    $removeToken = (Invoke-RunnerGitHubApi `
+        -Token $Token `
         -Endpoint "repos/$owner/$repo/actions/runners/remove-token" `
-        -Method   'Post').token
+        -Method 'Post').
+        token
 
     # config.sh remove deregisters the runner from GitHub and deletes local
     # credential files. Token is intentionally not included in any throw
     # message or Write-* call below.
     $r = Invoke-SshClientCommand `
         -SshClient $SshClient `
-        -Command   ("sudo -u $RunnerUser '$RunnerDir/config.sh'" +
-                    " remove" +
-                    " --token '$removeToken'" +
-                    " --unattended") `
+        -Command (
+            "sudo -u $RunnerUser '$RunnerDir/config.sh'" +
+            " remove" +
+            " --token '$removeToken'" +
+            " --unattended") `
         -ErrorAction Stop
 
     if ($r.ExitStatus -ne 0) {

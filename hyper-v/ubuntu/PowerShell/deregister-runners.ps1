@@ -85,7 +85,10 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\registration\common\config\Read-GitHubPat.ps1"
 . "$PSScriptRoot\registration\common\config\Read-GitHubRunnersConfig.ps1"
 . "$PSScriptRoot\registration\common\config\Read-VmDeployPasswords.ps1"
+. "$PSScriptRoot\registration\common\github\ConvertFrom-GitHubApiError.ps1"
+. "$PSScriptRoot\registration\common\github\Get-GitHubApiFailureReason.ps1"
 . "$PSScriptRoot\registration\common\github\Get-GitHubRunnerRegistration.ps1"
+. "$PSScriptRoot\registration\common\github\Invoke-RunnerGitHubApi.ps1"
 . "$PSScriptRoot\registration\common\infra\Get-RunnerPaths.ps1"
 . "$PSScriptRoot\registration\common\infra\Test-RunnerVmConnectivity.ps1"
 . "$PSScriptRoot\registration\common\service\Get-RunnerServiceName.ps1"
@@ -111,7 +114,7 @@ Use-MicrosoftPowerShellSecretStoreProvider
 #    Held in memory only. Used to authenticate GitHub API calls: checking
 #    runner registration status, fetching short-lived removal tokens, and
 #    deleting runners directly in force mode.
-#    Required scope: 'repo' for private repos, 'public_repo' for public.
+#    A classic token needs the 'repo' scope, for public repositories too.
 # ---------------------------------------------------------------------------
 
 if (-not $Token) {

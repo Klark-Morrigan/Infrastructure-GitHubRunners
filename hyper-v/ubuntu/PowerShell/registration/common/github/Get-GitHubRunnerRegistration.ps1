@@ -34,19 +34,24 @@ function Get-GitHubRunnerRegistration {
         [string] $RunnerName
     )
 
-    $parts = $GithubUrl.TrimEnd('/') -split '/'
-    $owner = $parts[-2]
-    $repo  = $parts[-1]
+    $parts = $GithubUrl.
+        TrimEnd('/') `
+        -split '/'
 
-    $response = Invoke-GitHubApi `
-        -Token    $Token `
+    $owner = $parts[-2]
+    $repo = $parts[-1]
+
+    $response = Invoke-RunnerGitHubApi `
+        -Token $Token `
         -Endpoint "repos/$owner/$repo/actions/runners?per_page=100"
 
     # Select-Object -ErrorAction SilentlyContinue guards against an absent
     # 'runners' property under Set-StrictMode -Version Latest, which would
     # otherwise throw PropertyNotFoundException.
     $response |
-        Select-Object -ExpandProperty runners -ErrorAction SilentlyContinue |
+        Select-Object `
+            -ExpandProperty runners `
+            -ErrorAction SilentlyContinue |
         Where-Object { $_.name -eq $RunnerName } |
         Select-Object -First 1
 }

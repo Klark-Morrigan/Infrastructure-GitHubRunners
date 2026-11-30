@@ -1,0 +1,44 @@
+---
+# Explains a GitHub API call that did not answer with an accepted status,
+# for _github-api-request.yml. Sets runner_registration_request_failure:
+# empty when the status was accepted, else `<reason> (<fix>)` from the rules
+# in runner_registration_failure_reasons_path, which the PowerShell flow
+# reads too.
+#
+# Set on every call, accepted or not, so an explanation from an earlier
+# call can never linger into a later one.
+#
+# Inputs: runner_registration_request_result (the uri result) and the
+# accepted status list. The rule fields are described in the rules file.
+
+- name: Explain the GitHub API call's outcome
+  vars:
+    accepted_statuses: "{{ runner_registration_request_status_code | default([200]) }}"
+    response: "{{ runner_registration_request_result }}"
+    status: "{{ response.status | default(-1) | int }}"
+    rules: >-
+      {{ (lookup('ansible.builtin.file', runner_registration_failure_reasons_path)
+          | from_json).rules }}
+  ansible.builtin.set_fact:
+    runner_registration_request_failure: |-
+      {%- if (status | int) not in accepted_statuses -%}
+        {%- set message = response.json.message | default('') -%}
+        {#- A spent budget shows as a remaining count of 0 (the primary limit)
+            or a Retry-After header (the secondary limit). -#}
+        {%- set is_rate_limited =
+              (response.x_ratelimit_remaining | default('') | string) == '0'
+              or (response.retry_after | default('') | string) | length > 0 -%}
+        {%- set chosen = namespace(rule=none) -%}
+        {%- for rule in rules -%}
+          {%- if chosen.rule is none
+                and (rule.statuses is not defined or (status | int) in rule.statuses)
+                and (rule.statusAtLeast is not defined or (status | int) >= rule.statusAtLeast)
+                and (not (rule.whenRateLimited | default(false)) or is_rate_limited) -%}
+            {%- set chosen.rule = rule -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- set github_says = ('GitHub says "' ~ message ~ '"; ')
+              if (chosen.rule.quotesGitHubMessage | default(false)) and message else '' -%}
+        {{- chosen.rule.reason | replace('{status}', status | string) }} ({{ github_says
+            ~ (chosen.rule.fix | replace('{status}', status | string)) }})
+      {%- endif -%}
